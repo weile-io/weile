@@ -259,7 +259,7 @@ test.describe('Kopfzeile: gleich hoch, egal was in ihr kommt und geht', () => {
             (api as { windowsSupported: boolean }).windowsSupported = true; // wie in der Desktop-App: ein Knopf mehr
             const block = (text: string) => ({ id: 'a', type: 'paragraph', props: {}, content: [{ type: 'text', text, styles: {} }], children: [] }) as never;
             const made = [];
-            for (const name of ['Links', 'Rechts']) {
+            for (const name of ['Linke', 'Rechts']) {
               const { id } = await api.createDocument('Europe/Berlin');
               await api.setTitle(id, name);
               await api.saveDocument(id, [block('kurz')]);
@@ -274,7 +274,7 @@ test.describe('Kopfzeile: gleich hoch, egal was in ihr kommt und geht', () => {
           const targets = surface === 'Person' ? [ids.person] : surface === 'Notiz' ? [ids.docs[0]] : ids.docs;
           const kind = surface === 'Person' ? 'person' : 'document';
           if (surface === 'Person') await page.getByRole('button', { name: labels[locale].people, exact: true }).click();
-          await page.getByText(surface === 'Person' ? 'Annemarie Sondermann-Kleinschmidt' : 'Links', { exact: true }).first().click();
+          await page.getByText(surface === 'Person' ? 'Annemarie Sondermann-Kleinschmidt' : 'Linke', { exact: true }).first().click();
           if (surface === 'zwei Notizen') await page.locator('.wl-sidebar .wl-card__head', { hasText: 'Rechts' }).first().click({ modifiers: ['Control'] });
           const bars = page.locator(surface === 'Person' ? '.wl-person-page__head' : '.wl-doc__toolbar');
           await expect(bars).toHaveCount(targets.length);

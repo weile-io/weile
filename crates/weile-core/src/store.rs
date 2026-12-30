@@ -80,11 +80,12 @@ fn task_from_row(r: &Row) -> rusqlite::Result<Task> {
     })
 }
 
-/// Sucht eine Aufgabe (Checklisten-Block) im Baum eines Dokuments.
-fn find_task<'a>(
+/// Sucht den Block im Baum eines Dokuments, den eine Änderung von außen meint: eine Aufgabe oder einen Link.
+fn find_edited<'a>(
     blocks: &'a mut [Block],
     document_id: &str,
     block_id: &str,
+    kind: &str,
 ) -> Result<&'a mut Block> {
     let block = blocks::find_mut(blocks, block_id).ok_or_else(|| {
         Error::NotFound(tr!(
@@ -92,13 +93,30 @@ fn find_task<'a>(
             "Block {block_id} in document {document_id}"
         ))
     })?;
-    if block.kind != blocks::TASK_TYPE {
-        return Err(Error::Invalid(tr!(
-            "Block {block_id} ist keine Aufgabe",
-            "Block {block_id} is not a task"
-        )));
+    if block.kind != kind {
+        return Err(Error::Invalid(if kind == blocks::TASK_TYPE {
+            tr!(
+                "Block {block_id} ist keine Aufgabe",
+                "Block {block_id} is not a task"
+            )
+        } else {
+            tr!(
+                "Block {block_id} ist kein gespeicherter Link",
+                "Block {block_id} is not a saved link"
+            )
+        }));
     }
     Ok(block)
+}
+
+/// Entfernt einen Block; seine Kinder rücken an seine Stelle.
+fn remove_block(blocks: &mut Vec<Block>, id: &str) -> bool {
+    if let Some(at) = blocks.iter().position(|b| b.id == id) {
+        let children = std::mem::take(&mut blocks[at].children);
+        blocks.splice(at..=at, children);
+        return true;
+    }
+    blocks.iter_mut().any(|b| remove_block(&mut b.children, id))
 }
 
 /// Anzahl der Spalten in `META_COLS` (für Abfragen mit Spalten dahinter).
@@ -131,6 +149,9 @@ fn meta_from_row_at(r: &Row, o: usize) -> rusqlite::Result<DocumentMeta> {
         agent_changed_at: r.get(o + 14)?,
     })
 }
+
+/// Kennung des Themas, in dem die Ansicht „Links“ Neues ablegt ([`Store::link_collection`]).
+pub(crate) const LINK_COLLECTION_SETTING: &str = "links.collection";
 
 /// Version der Berechnung abgeleiteter Daten. Erhöhen, wenn sich z. B. die Textextraktion
 /// ändert; beim nächsten Öffnen werden dann alle Dokumente neu indiziert.
@@ -1665,7 +1686,7 @@ impl Store {
         )
     }
 
-    /// Ändert Phase oder Fälligkeit einer Aufgabe über `save_document` (landet in der Historie).
+    /// Ändert Phase oder Fälligkeit einer Aufgabe oder die Angaben eines Links über `save_document` (landet in der Historie).
     pub fn edit_task(
         &mut self,
         document_id: &str,
@@ -1674,8 +1695,84 @@ impl Store {
         now: i64,
     ) -> Result<SaveResult> {
         let mut doc = self.get_document(document_id)?;
-        let block = find_task(&mut doc.blocks, document_id, block_id)?;
+        let block = find_edited(&mut doc.blocks, document_id, block_id, edit.block_type())?;
         edit.apply(block);
+        self.save_document(document_id, &doc.blocks, now)
+    }
+
+    /// Gespeicherte Links (`bookmark`) aus allen Dokumenten außerhalb des Papierkorbs, neueste zuerst.
+    pub fn list_links(&self) -> Result<Vec<SavedLink>> {
+        let sql = format!(
+            "SELECT b.document_id, b.block_id, b.props, coalesce((SELECT min(v.valid_from) FROM block_versions v \
+               WHERE v.document_id = b.document_id AND v.block_id = b.block_id AND v.type = 'bookmark'), b.updated_at) \
+               AS saved_at, {META_COLS} \
+             FROM blocks b JOIN documents d ON d.id = b.document_id \
+             WHERE b.type = 'bookmark' AND d.deleted_at IS NULL \
+             ORDER BY saved_at DESC, b.document_id, b.block_id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            let props: Value = serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or(Value::Null);
+            let of = |key: &str| {
+                let v = props.get(key).and_then(Value::as_str);
+                v.unwrap_or("").to_string()
+            };
+            Ok(SavedLink {
+                document_id: r.get(0)?,
+                block_id: r.get(1)?,
+                url: of("url"),
+                title: of("title"),
+                description: of("description"),
+                tags: blocks::bookmark_tags(&props),
+                saved_at: r.get(3)?,
+                document: meta_from_row_at(r, 4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Das Thema, in dem die Ansicht „Links“ Neues ablegt: das gemerkte, solange es ein Thema außerhalb des Papierkorbs
+    /// ist, sonst eines namens `title` (etwa vom anderen Gerät), sonst ein neues.
+    pub fn link_collection(&mut self, now: i64, tz: &str, title: &str) -> Result<DocumentMeta> {
+        let usable = |m: &DocumentMeta| m.kind == DocumentKind::Topic && m.deleted_at.is_none();
+        let known = self.get_setting(LINK_COLLECTION_SETTING)?;
+        if let Some(id) = known.as_ref().and_then(Value::as_str) {
+            if let Some(meta) = self.get_meta(id).ok().filter(usable) {
+                return Ok(meta);
+            }
+        }
+        let named: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM documents WHERE kind = 'topic' AND deleted_at IS NULL AND title = ?1 \
+                 ORDER BY created_at, id LIMIT 1",
+                [title.trim()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let meta = match named {
+            Some(id) => self.get_meta(&id)?,
+            None => self.create_topic(now, tz, title)?,
+        };
+        self.set_setting(LINK_COLLECTION_SETTING, &Value::String(meta.id.clone()))?;
+        Ok(meta)
+    }
+
+    /// Löscht einen gespeicherten Link aus seinem Dokument (landet in der Historie).
+    pub fn delete_link(
+        &mut self,
+        document_id: &str,
+        block_id: &str,
+        now: i64,
+    ) -> Result<SaveResult> {
+        let mut doc = self.get_document(document_id)?;
+        find_edited(
+            &mut doc.blocks,
+            document_id,
+            block_id,
+            blocks::BOOKMARK_TYPE,
+        )?;
+        remove_block(&mut doc.blocks, block_id);
         self.save_document(document_id, &doc.blocks, now)
     }
 
@@ -2754,6 +2851,10 @@ fn extract_block(conn: &Connection, fb: &FlatBlock) -> blocks::Extracted {
     });
     // Dateiblöcke haben keinen Inhalt: Dateiname und Bildunterschrift suchbar machen.
     if let Ok(props) = serde_json::from_str::<Value>(&fb.props) {
+        if fb.kind == blocks::BOOKMARK_TYPE {
+            ex.text = blocks::join_inline(&blocks::bookmark_text(&props));
+            ex.tags.extend(blocks::bookmark_tags(&props));
+        }
         let is_file = props
             .get("url")
             .and_then(Value::as_str)

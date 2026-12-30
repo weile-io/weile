@@ -502,6 +502,7 @@ pub fn redacted_setting(key: &str) -> String {
 pub const LIBRARY_SETTINGS: &[&str] = &[
     crate::LIBRARY_ID_SETTING,
     crate::store::DERIVED_VERSION_KEY,
+    crate::store::LINK_COLLECTION_SETTING,
     crate::sync::materialize::MERGE_RULE_KEY,
     crate::reminders::SENT_KEY,
     device::LAST_DEVICE_SETTING,

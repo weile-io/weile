@@ -16,7 +16,8 @@
   "audio": "none",
   "file": "none",
   "pdf": "none",
-  "textFile": "none"
+  "textFile": "none",
+  "bookmark": "none"
  },
  "canvas": {
   "canvasCard": "inline",

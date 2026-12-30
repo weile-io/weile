@@ -85,7 +85,7 @@ pub async fn fetch(url: &str) -> Result<String, String> {
 }
 
 /// Fehler von reqwest ohne die Adresse (die ein Geheimnis enthalten kann).
-fn describe(e: &reqwest::Error) -> String {
+pub(crate) fn describe(e: &reqwest::Error) -> String {
     let kind = if e.is_timeout() {
         tr!("Zeitüberschreitung", "timeout")
     } else if e.is_connect() {

@@ -129,10 +129,10 @@ describe('Notiz in eigenem Fenster', () => {
     it('zeigen eine zweite Notiz nicht daneben, wenn sie ihr eigenes Fenster hat', async () => {
       const { api, open } = desktop();
       const [a, b] = [await api.createDocument('Europe/Berlin', NOW), await api.createDocument('Europe/Berlin', NOW)];
-      await api.setTitle(a.id, 'Links');
+      await api.setTitle(a.id, 'Linke');
       await api.setTitle(b.id, 'Rechts');
       render(<App api={api} now={() => NOW} />);
-      fireEvent.click(await screen.findByRole('button', { name: /Links/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /Linke/ }));
       const near = await screen.findByRole('complementary', { name: 'Kontext' });
       fireEvent.click((await within(near).findAllByRole('button', { name: /Rechts/ }))[0], { metaKey: true });
       await waitFor(() => expect(screen.getAllByTestId('editor')).toHaveLength(2));
@@ -175,14 +175,14 @@ describe('Notiz in eigenem Fenster', () => {
     }
 
     it('auch wenn sie davor allein offen war und nun eine zweite daneben steht', async () => {
-      const { api, ids, show, beside } = await main('Links', 'Rechts');
+      const { api, ids, show, beside } = await main('Linke', 'Rechts');
       await show(ids[0]);
       await beside('Rechts');
       await inWindow();
       await waitFor(() => expect(api.openDocWindow).toHaveBeenCalledWith(ids[0]));
       await settled();
       expect(shown()).toEqual([]);
-      expect(screen.getByRole('button', { name: /Links/ })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Linke/ })).toBeInTheDocument();
     });
 
     it('auch wenn sie zweimal hintereinander im Verlauf steht', async () => {
@@ -214,7 +214,7 @@ describe('Notiz in eigenem Fenster', () => {
     });
 
     it('auch wenn ein Notizfenster sie öffnet: als Hauptansicht und daneben', async () => {
-      const { ids, show, beside, openedElsewhere } = await main('Links', 'Rechts');
+      const { ids, show, beside, openedElsewhere } = await main('Linke', 'Rechts');
       await show(ids[0]);
       await beside('Rechts');
       await openedElsewhere('eine-andere');

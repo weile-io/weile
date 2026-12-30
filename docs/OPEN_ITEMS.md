@@ -853,6 +853,16 @@ order; details in the sections named.
 - Every key press in a card saves the whole block list after a pause, like in a note.
 - Schema 19 → 20 with a library of a real user: tested with generated libraries only.
 
+## 2q. Saved links: not verified
+
+- Tried in the app under Linux (WebKitGTK): pasting in the tab and in a note, fetching two real pages, and opening from the tab and from a
+  link in text. In the app on macOS and Windows not tried: pasting an address, and whether a click opens the browser.
+- Fetching was tried against 15 real sites from a server: 7 gave a usable title. Some refuse programs (403, 429) or send a page
+  that only names the service. From a private connection the result may differ.
+- Behind a proxy, names that lead into the own network are not recognised (the proxy resolves them).
+- Two devices that each save their first link before syncing create two topics "Linksammlung". Both work; one can be moved by hand.
+- Several thousand links in the view were not measured; the list is not cut.
+
 ## 3. Platforms and distribution
 
 - **Installers on real devices:** **macOS verified (16.12.2026)** by the project owner with the

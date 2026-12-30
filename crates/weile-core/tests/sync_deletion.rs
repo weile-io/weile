@@ -794,8 +794,10 @@ fn back_to_schema_18(path: &std::path::Path, emails: &str) {
         .query_row("SELECT COUNT(*) FROM sync_settings", [], |r| r.get(0))
         .unwrap();
     assert_eq!(left, 0);
-    conn.execute_batch("DROP TABLE sync_settings; PRAGMA user_version = 18;")
-        .unwrap();
+    conn.execute_batch(
+        "DROP TABLE sync_settings; DROP INDEX idx_blocks_bookmark; PRAGMA user_version = 18;",
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO settings (key, value) VALUES ('calendar.myEmails', ?1)",
         [emails],

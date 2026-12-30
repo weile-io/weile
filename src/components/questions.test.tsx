@@ -1107,11 +1107,11 @@ describe('Meldungen im Hauptfenster', () => {
   });
 
   it('auch für die rechte Notiz gilt: dort gelöscht, nur ihr eigener Hinweis', async () => {
-    const [left, right] = [await note(api, [p('a')], 'Links'), await note(api, [p('a')], 'Rechts')];
+    const [left, right] = [await note(api, [p('a')], 'Linke'), await note(api, [p('a')], 'Rechts')];
     void left;
     api.testing.foreignPurge(doc(right), { device: 'Laptop' });
     await open();
-    await openInApp('Links');
+    await openInApp('Linke');
     fireEvent.click(document.querySelector<HTMLElement>('.wl-sidebar')!.querySelectorAll<HTMLElement>('.wl-card__head')[0], { ctrlKey: true });
     await pass(500);
     expect(document.querySelector('.wl-docwrap--side')).not.toBeNull();

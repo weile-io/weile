@@ -32,7 +32,9 @@ import { applySteps, asShown, editBlock, holdScroll, isBusy, renameDoubles, watc
 import { docLinkStore, documentLabel, personStore } from './docLinkStore';
 import { attachmentBlock } from './attachments';
 import { loadable } from './loadable';
-import { popoverPosition, popoverRoot, schema } from './schema';
+import { linkHome, pasteLink } from './bookmark';
+import { popoverPosition, popoverRoot } from './popover';
+import { schema } from './schema';
 import { useSaving, type SavingProps } from './useSaving';
 
 const NO_CONFLICTS: readonly string[] = [];
@@ -147,11 +149,14 @@ export function Editor({
         }
       },
       resolveFileUrl: async (url: string) => api.attachmentUrl(url),
+      pasteHandler: ({ event, editor, defaultPasteHandler }) => pasteLink(editor, event.clipboardData?.getData('text/plain') ?? '') || defaultPasteHandler(),
       // Leere Dokumente: BlockNote legt selbst einen leeren Absatz an.
       initialContent: shownBlocks.length ? (shownBlocks as never) : undefined,
     },
     [documentId],
   );
+
+  useEffect(() => linkHome(editor as never, documentId), [editor, documentId]);
 
   const dragging = useRef((): boolean => false);
   useEffect(() => {

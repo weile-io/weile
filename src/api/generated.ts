@@ -361,6 +361,15 @@ export type ExportFile = { id: string,
  */
 name: string, markdown: string, };
 
+/**
+ * Der Anfang einer Seite, bis zum Ende ihres Kopfs.
+ */
+export type FetchedPage = { 
+/**
+ * Adresse nach allen Weiterleitungen.
+ */
+url: string, html: string, };
+
 export type GraphData = { documents: Array<DocumentMeta>, people: Array<GraphPerson>, 
 /**
  * Links zwischen Dokumenten: (Quelle, Ziel), jedes Paar einmal.
@@ -416,6 +425,11 @@ previous: string | null,
  * Liegt im Standardordner eine Bibliothek (zum Zurückwechseln)?
  */
 defaultHasLibrary: boolean, host: string, };
+
+/**
+ * Neue Angaben für einen gespeicherten Link; was fehlt, bleibt, wie es ist.
+ */
+export type LinkEdit = { title?: string, description?: string, tags?: Array<string>, };
 
 /**
  * Ein Dokument mit den Marken zu genau diesem Stand.
@@ -799,6 +813,27 @@ savedStructure?: string,
  * Der neue Stand mit seinen Marken, falls er vom Gesendeten abweicht. Blöcke und Marken nur zusammen übernehmen.
  */
 merged?: MergedDocument, };
+
+/**
+ * Ein gespeicherter Link: ein `bookmark`-Block in einem Dokument.
+ */
+export type SavedLink = { documentId: string, blockId: string, url: string, 
+/**
+ * Leer, solange keiner abgerufen oder eingetragen ist.
+ */
+title: string, description: string, 
+/**
+ * Eigene Tags des Links (nicht die übrigen des Dokuments).
+ */
+tags: Array<string>, 
+/**
+ * Seit wann der Block ein Link ist (ms UTC).
+ */
+savedAt: number, 
+/**
+ * Das Dokument, in dem der Link steht.
+ */
+document: DocumentMeta, };
 
 /**
  * Der Stand nach `set_title`. `title` und `heads` sind das nächste Paar für `TitleBase`: beide übernehmen oder beide
@@ -1189,11 +1224,12 @@ status: TaskStatus,
 document: DocumentMeta, };
 
 /**
- * Eine Änderung an einer Aufgabe außerhalb ihres Editors (Aufgabenliste, Board, Archivieren).
+ * Eine Änderung an einer Aufgabe oder einem gespeicherten Link außerhalb des Editors (Aufgabenliste, Board, Archivieren,
+ * Ansicht „Links“).
  * Als Änderung statt als fertiger Block, damit sie sich auf einen anderen Stand des Blocks
  * anwenden lässt, ohne dessen Text zu überschreiben (`src-tauri/src/open_docs.rs`).
  */
-export type TaskEdit = { "kind": "status", status: TaskStatus, } | { "kind": "due", due: DueInput | null, };
+export type TaskEdit = { "kind": "status", status: TaskStatus, } | { "kind": "due", due: DueInput | null, } | { "kind": "link", link: LinkEdit, };
 
 /**
  * Phase einer Aufgabe auf dem Board. Gespeichert wird sie nicht, sondern aus Haken und Chip abgeleitet:

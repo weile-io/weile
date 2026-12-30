@@ -11,6 +11,8 @@ import { statusLabel, TASK_STATUSES } from '../lib/taskStatus';
 import { useMinuteTick } from '../lib/clock';
 import { dueStatus, formatDue, localTimeZone, type Due as DueValue } from '../lib/time';
 import { FileCardBlock, mediaBlocks, PdfBlock, TextFileBlock } from './attachments';
+import { BookmarkBlock } from './bookmark';
+import { popoverPosition, popoverRoot } from './popover';
 import { useDocLinkLabel, docLinkStore, personStore, usePersonLabel } from './docLinkStore';
 
 function DocLinkChip({ id }: { id: string }) {
@@ -113,14 +115,6 @@ export const Status = createReactInlineContentSpec(
   { render: ({ inlineContent, editor }) => <StatusChipView value={inlineContent.props.value} editor={editor as unknown as AnyEditor} /> },
 );
 
-/** Ziel für Popover des Editors: in der App, damit sie gesperrt sind, wenn sie es ist. */
-export const popoverRoot = () => document.querySelector('.wl-app') ?? document.body;
-
-/** Position eines Popovers unter einem Element bzw. Bereich (Fensterkoordinaten). */
-export function popoverPosition(rect: { left: number; bottom: number }): React.CSSProperties {
-  return { position: 'fixed', left: Math.max(8, Math.min(rect.left, window.innerWidth - 420)), top: rect.bottom + 6, zIndex: 1000 };
-}
-
 function DueChip({ due, editable, onChange }: { due: DueValue; editable: boolean; onChange: (d: DueValue) => void }) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   useMinuteTick(); // überfällig/heute auch nach Mitternacht richtig
@@ -175,7 +169,7 @@ export const Due = createReactInlineContentSpec(
 export const schema = BlockNoteSchema.create({
   // Anhänge (F23): Bild, Video, Audio wie BlockNote; PDF und Text mit Vorschau; der Rest als Karte.
   // Beim Reinziehen gewinnt der letzte Block, dessen `fileBlockAccept` passt – daher PDF/Text am Ende.
-  blockSpecs: { ...defaultBlockSpecs, ...mediaBlocks, file: FileCardBlock(), pdf: PdfBlock(), textFile: TextFileBlock() },
+  blockSpecs: { ...defaultBlockSpecs, ...mediaBlocks, file: FileCardBlock(), pdf: PdfBlock(), textFile: TextFileBlock(), bookmark: BookmarkBlock() },
   inlineContentSpecs: { ...defaultInlineContentSpecs, docLink: DocLink, tag: Tag, due: Due,
     status: Status, personMention: PersonMention },
 });

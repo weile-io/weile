@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-import { applyTaskEdit, blockKey, exactKey, extractBlocks, findTasks, normalizeTag, structureKey, TASK_TYPE, taskEditApplied } from '../lib/blocks';
+import { applyTaskEdit, BOOKMARK_TYPE, blockKey, exactKey, extractBlocks, findTasks, linkProps, normalizeTag, structureKey, TASK_TYPE, taskEditApplied, withEarlier } from '../lib/blocks';
 import { normalizeEmail } from '../lib/calendar';
 import { displayName, fold, normalizePerson, personData, searchText, sortKey } from '../lib/people';
 import { applyInput, arrange, blockFields, blockOf, changedFields, knows, knowsAll, markOf, parseMark, stamp, withWrite, type Fields, type Other, type Stamps } from './memoryMarks';
@@ -37,6 +37,7 @@ import {
   type SyncPairingEnd,
   type SyncPeerView,
   type SyncStatus,
+  type SavedLink,
   type Task,
   QuitQuestion,
 } from './types';
@@ -193,6 +194,8 @@ export interface MemoryApiExtras {
   turnMailOff: (device: string) => void;
   /** Eine Kopplung von einem anderen Gerät ist vorbei: Zustand ohne Code, dazu der Ausgang. */
   endPairing: (end: SyncPairingEnd) => void;
+  /** Was `fetchPage` je Adresse liefert, wie der Kopf der Seite; andere Adressen scheitern. */
+  pages: Map<string, string | Promise<string>>;
   testing: {
     /**
      * So tun, als wäre dieser Stand der Notiz von einem anderen Gerät eingespielt worden; aus dem Papierkorb holt er sie
@@ -256,6 +259,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     const list = (pendingOps.get(id) ?? []).filter((p) => {
       const overtaken = op.kind === 'task' && p.kind === 'task' && p.blockId === op.blockId && p.edit.kind === op.edit.kind;
       // Der Weg führt über beide.
+      if (overtaken && op.kind === 'task') op = { ...op, edit: withEarlier(op.edit, p.edit) };
       if (overtaken) prior = prior.flatMap((x) => (x === p.at ? p.prior : [x]));
       return !overtaken;
     });
@@ -395,14 +399,14 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     let found = false;
     const visit = (bs: BlockJson[]): BlockJson[] =>
       bs.map((b) => {
-        if (b.id === blockId && b.type === TASK_TYPE) {
+        if (b.id === blockId && b.type === (edit.kind === 'link' ? BOOKMARK_TYPE : TASK_TYPE)) {
           found = true;
           return { ...b, ...applyTaskEdit(b, edit) };
         }
         return { ...b, children: visit(b.children ?? []) };
       });
     const next = visit(e.blocks);
-    if (!found) throw new Error(`Nicht gefunden: Aufgabe ${blockId} in Dokument ${documentId}`);
+    if (!found) throw new Error(`Nicht gefunden: ${edit.kind === 'link' ? 'Link' : 'Aufgabe'} ${blockId} in Dokument ${documentId}`);
     const prior = [...(e.stamps.blocks.get(blockId)?.values() ?? [])].map((x) => x.at);
     const res = storeWhole(e, next);
     if (openDocuments.has(documentId)) {
@@ -413,6 +417,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
   };
   const handlers = new Map<string, Set<(payload: string) => void>>();
   const calls: string[] = [];
+  const pages = new Map<string, string | Promise<string>>();
   const agentLog: AgentLogEntry[] = [];
   const openDocuments = new Map<string, number>();
   const calendars: Calendar[] = [];
@@ -1089,6 +1094,51 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
       if (due && (!(due.at > 0) || !due.tz.trim())) throw new Error('Ungültig: Fälligkeit ohne Zeitpunkt oder Zeitzone');
       return editTask(documentId, blockId, { kind: 'due', due });
     },
+    async listLinks() {
+      const out: SavedLink[] = [];
+      for (const e of docs.values()) {
+        if (e.meta.deletedAt !== null) continue;
+        const visit = (bs: BlockJson[]) =>
+          bs.forEach((b) => {
+            if (b.type === BOOKMARK_TYPE) {
+              const since = e.versions.find((v) => flatBlocks(v.blocks).get(b.id)?.type === BOOKMARK_TYPE)?.at ?? e.meta.updatedAt;
+              out.push({ documentId: e.meta.id, blockId: b.id, ...linkProps(b.props), savedAt: since, document: metaOf(e) });
+            }
+            visit(b.children ?? []);
+          });
+        visit(e.blocks);
+      }
+      const order = (l: SavedLink) => `${l.documentId}/${l.blockId}`;
+      return out.sort((a, b) => b.savedAt - a.savedAt || (order(a) < order(b) ? -1 : 1));
+    },
+    async linkCollection(tz, title) {
+      const usable = (e: Entry | undefined) => e?.meta.kind === 'topic' && e.meta.deletedAt === null;
+      const known = docs.get(String(settings.get('links.collection')));
+      const e = usable(known) ? known : [...docs.values()].find((x) => usable(x) && x.meta.title === title.trim());
+      const m = e ? metaOf(e) : await api.createTopic(tz, title);
+      settings.set('links.collection', m.id);
+      return m;
+    },
+    async editLink(documentId, blockId, link) {
+      return editTask(documentId, blockId, { kind: 'link', link });
+    },
+    async deleteLink(documentId, blockId) {
+      const e = get(documentId);
+      if (openDocuments.has(documentId)) throw new Error('Ungültig: Die Notiz ist gerade geöffnet. Bitte den Link dort löschen');
+      if (flatBlocks(e.blocks).get(blockId)?.type !== BOOKMARK_TYPE) throw new Error(`Nicht gefunden: Link ${blockId} in Dokument ${documentId}`);
+      const without = (bs: BlockJson[]): BlockJson[] => bs.flatMap((b) => (b.id === blockId ? (b.children ?? []) : [{ ...b, children: without(b.children ?? []) }]));
+      return storeWhole(e, without(e.blocks));
+    },
+    async fetchPage(url) {
+      calls.push(`fetchPage:${url}`);
+      const html = await pages.get(url);
+      if (html === undefined) throw new Error('Seiten lassen sich nur in der App abrufen');
+      return { url, html };
+    },
+    async openLink(url) {
+      if (!/^https?:\/\//i.test(url)) throw new Error('Bitte eine Adresse mit https:// oder http:// angeben');
+      calls.push(`openLink:${url}`);
+    },
     async trash(id) {
       const e = get(id);
       setDeleted(e, clock());
@@ -1746,7 +1796,7 @@ export function createMemoryApi(clock: () => number = Date.now): WeileApi & Memo
     return clone(c);
   };
   return Object.assign(api, {
-    exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, recordAgentCall, openDocuments, putCalendar, putSync, putMailOthers, turnMailOff, endPairing,
+    exports, downloads, triggerQuickNote, triggerQuickTask, emit, calls, pages, recordAgentCall, openDocuments, putCalendar, putSync, putMailOthers, turnMailOff, endPairing,
     testing: {
       foreignEdit,
       foreignTitle,

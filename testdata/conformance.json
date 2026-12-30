@@ -123,6 +123,40 @@
         {"op": "backlinks", "doc": "a", "expect": ["c"]},
         {"op": "listTopics", "expect": [{"doc": "t", "mentions": 1, "lastMentionAt": 1000000004000}]}
       ]
+    },
+    {
+      "name": "Gespeicherte Links: gesammelt, durchsuchbar, mit Tags",
+      "steps": [
+        {"op": "createDocument", "as": "a", "anchorAt": 1000000000000},
+        {"op": "createTopic", "as": "t", "title": "Verein"},
+        {"op": "saveDocument", "doc": "a", "blocks": [
+          {"id": "l1", "type": "bookmark", "props": {"url": "https://www.heise.de/news/Tauri-3.html", "title": "Neues von Tauri", "description": "Für Desktop-Apps", "tags": "technik, #Rust"}, "children": []},
+          {"id": "p1", "type": "paragraph", "props": {}, "content": [{"type": "link", "href": "https://nur.example", "content": [{"type": "text", "text": "im Satz", "styles": {}}]}], "children": []}
+        ]},
+        {"op": "saveDocument", "doc": "t", "blocks": [
+          {"id": "p2", "type": "paragraph", "props": {}, "content": [], "children": [
+            {"id": "l2", "type": "bookmark", "props": {"url": "https://watten.example/", "title": "", "description": ""}, "children": []}
+          ]}
+        ]},
+        {"op": "listLinks", "expect": [
+          {"doc": "t", "block": "l2", "url": "https://watten.example/", "title": "", "description": "", "tags": [], "savedAt": 1000000004000},
+          {"doc": "a", "block": "l1", "url": "https://www.heise.de/news/Tauri-3.html", "title": "Neues von Tauri", "description": "Für Desktop-Apps", "tags": ["technik", "rust"], "savedAt": 1000000003000}
+        ]},
+        {"op": "editLink", "doc": "t", "block": "l2", "link": {"title": "Watten", "tags": ["Karten"]}},
+        {"op": "editLink", "doc": "t", "block": "l2", "link": {"description": "Regeln"}},
+        {"op": "listLinks", "expect": [
+          {"doc": "t", "block": "l2", "url": "https://watten.example/", "title": "Watten", "description": "Regeln", "tags": ["karten"], "savedAt": 1000000004000},
+          {"doc": "a", "block": "l1", "url": "https://www.heise.de/news/Tauri-3.html", "title": "Neues von Tauri", "description": "Für Desktop-Apps", "tags": ["technik", "rust"], "savedAt": 1000000003000}
+        ]},
+        {"op": "search", "query": "heise.de", "expect": ["a"]},
+        {"op": "search", "query": "watten.example regeln", "expect": ["t"]},
+        {"op": "search", "query": "#karten", "expect": ["t"]},
+        {"op": "allTags", "expectSet": [["karten", 1], ["rust", 1], ["technik", 1]]},
+        {"op": "linkCollection", "title": "Verein", "expect": "t"},
+        {"op": "trash", "doc": "t"},
+        {"op": "deleteLink", "doc": "a", "block": "l1"},
+        {"op": "listLinks", "expect": []}
+      ]
     }
   ]
 }

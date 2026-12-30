@@ -1,8 +1,9 @@
 import { t } from '../i18n';
 import type { BlockJson, DocumentData, ExportFile } from '../api/types';
-import { extractBlocks, statusChipOf } from './blocks';
+import { BOOKMARK_TYPE, extractBlocks, statusChipOf } from './blocks';
 import { cardsOf, cardPosition, edgesOf } from './canvas';
 import { statusLabel } from './taskStatus';
+import { bookmarkInline } from './webLinks';
 
 /** Datum/Uhrzeit-Teile eines Zeitpunkts in einer IANA-Zeitzone (ungültige Zone → UTC). */
 export function zonedParts(ms: number, tz: string) {
@@ -119,7 +120,8 @@ export function prepareBlocks(
     }
     return v;
   };
-  return blocks.map((b) => ({
+  const plain = (b: BlockJson): BlockJson => (b.type === BOOKMARK_TYPE ? { ...b, type: 'paragraph', props: {}, content: bookmarkInline(b.props) } : b);
+  return blocks.map(plain).map((b) => ({
     ...b,
     // Eigene Anhang-Blöcke kennt BlockNotes Standard-Markdown nicht; als Datei-Block bleibt der Verweis
     // `[Name](attachment:…)` erhalten, den der Export auf die kopierte Datei in `anhaenge/` umschreibt.

@@ -173,6 +173,7 @@ mod tests {
 
     const SOURCES: &[&str] = &[
         include_str!("lib.rs"),
+        include_str!("links.rs"),
         include_str!("calendar.rs"),
         include_str!("mail.rs"),
         include_str!("language.rs"),
@@ -207,6 +208,7 @@ mod tests {
         "list_archived_tasks",
         "list_documents",
         "list_people",
+        "list_links",
         "list_tasks",
         "list_topics",
         "list_trash",
@@ -236,6 +238,8 @@ mod tests {
         "sync_conflicts",
         "sync_questions",
         "sync_replaced",
+        // Holt eine Seite aus dem Netz; gespeichert wird sie mit `edit_link`.
+        "fetch_page",
         // Ohne Bibliothek: Fenster, Dateien, Sprache, Beenden.
         "clear_backup_warnings",
         "delete_previous_library",
@@ -245,6 +249,7 @@ mod tests {
         "focus_doc_window",
         "get_language",
         "open_doc_window",
+        "open_link",
         "open_project_link",
         "cancel_quit",
         "quit_anyway",

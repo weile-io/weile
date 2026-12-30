@@ -2,7 +2,7 @@
 // Dieselben Szenarien laufen in crates/weile-core/tests/conformance.rs gegen den Rust-Kern: So
 // fällt auf, wenn der Mock anders sucht, sortiert oder filtert als die App.
 import file from '../../testdata/conformance.json';
-import type { BlockJson, DocumentMeta, TaskStatus, WeileApi } from './types';
+import type { BlockJson, DocumentMeta, LinkEdit, TaskStatus, WeileApi } from './types';
 import { createMemoryApi } from './memory';
 
 const TZ = 'Europe/Berlin';
@@ -86,6 +86,16 @@ class Run {
         }));
       case 'listTopics':
         return (await api.listTopics()).map((t) => ({ doc: this.name(t.id), mentions: t.mentions, lastMentionAt: t.lastMentionAt }));
+      case 'listLinks':
+        return (await api.listLinks()).map(({ documentId, blockId, document: _d, ...l }) => ({ doc: this.name(documentId), block: blockId, ...l }));
+      case 'linkCollection':
+        return this.name((await api.linkCollection(TZ, step.title as string)).id);
+      case 'editLink':
+        await api.editLink(this.id(step), step.block as string, step.link as LinkEdit);
+        return undefined;
+      case 'deleteLink':
+        await api.deleteLink(this.id(step), step.block as string);
+        return undefined;
       case 'backlinks':
         return this.docNames(await api.backlinks(this.id(step)));
       default:

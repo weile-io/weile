@@ -1,6 +1,6 @@
 import { t } from '../i18n';
 import { statusLabel } from './taskStatus';
-import type { BlockJson, DueInput, TaskEdit, TaskStatus } from '../api/types';
+import type { BlockJson, DueInput, LinkEdit, TaskEdit, TaskStatus } from '../api/types';
 
 export interface Extracted {
   text: string;
@@ -12,6 +12,36 @@ export interface Extracted {
 
 export function normalizeTag(raw: string): string {
   return raw.trim().replace(/^#+/, '').trim().toLowerCase();
+}
+
+/** Gespeicherter Link: `props` mit `url`, `title`, `description` und `tags` (mit Kommas, denn der Editor kennt nur einfache Werte). */
+export const BOOKMARK_TYPE = 'bookmark';
+
+/** Tags als Liste: ohne `#`, klein, jeder einmal (Rust: `blocks::bookmark_tags`). */
+export const tagList = (tags: string[]): string[] => [...new Set(tags.flatMap((x) => x.split(',')).map(normalizeTag).filter(Boolean))];
+
+export function linkProps(props: Record<string, unknown> | undefined): { url: string; title: string; description: string; tags: string[] } {
+  const of = (key: string) => {
+    const v = props?.[key];
+    return typeof v === 'string' ? v.trim() : '';
+  };
+  return { url: of('url'), title: of('title'), description: of('description'), tags: tagList([of('tags')]) };
+}
+
+/** Titel, Beschreibung, Adresse ohne `https://` und Tags, für Suche und Textanfang (Rust: `blocks::bookmark_text`). */
+export function bookmarkText(props: Record<string, unknown> | undefined): string[] {
+  const { url, title, description, tags } = linkProps(props);
+  const at = url.indexOf('://');
+  return [title, description, at < 0 ? url : url.slice(at + 3), ...tags.map((x) => `#${x}`)].filter(Boolean);
+}
+
+/** Die Eigenschaften, die eine Änderung am Link setzt. */
+export function linkChange(link: LinkEdit): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (link.title !== undefined) out.title = link.title;
+  if (link.description !== undefined) out.description = link.description;
+  if (link.tags !== undefined) out.tags = tagList(link.tags).join(',');
+  return out;
 }
 
 const GLUE_AFTER = /[\s([{„‚"']$/;
@@ -82,6 +112,10 @@ export function extractBlocks(
           const v = b.props[k];
           if (typeof v === 'string' && v.trim()) parts.push(v.trim());
         }
+      }
+      if (b.type === BOOKMARK_TYPE) {
+        parts.push(...bookmarkText(b.props));
+        linkProps(b.props).tags.forEach((x) => tags.add(x));
       }
       visit(b.children ?? []);
     });
@@ -240,6 +274,7 @@ export function withTaskDue(blocks: BlockJson[], blockId: string, due: DueInput 
 
 /** Haken und Inhalt nach einer Aufgaben-Änderung; der übrige Text bleibt (Rust: `TaskEdit::apply`). */
 export function applyTaskEdit(b: Pick<BlockJson, 'props' | 'content'>, edit: TaskEdit): Pick<BlockJson, 'props' | 'content'> {
+  if (edit.kind === 'link') return { props: { ...b.props, ...linkChange(edit.link) }, content: b.content };
   if (edit.kind === 'due') return { props: b.props, content: replaceDue(b.content, edit.due) };
   const { checked, chip } = statusParts(edit.status);
   return { props: { ...b.props, checked }, content: replaceStatus(b.content, chip) };
@@ -247,10 +282,15 @@ export function applyTaskEdit(b: Pick<BlockJson, 'props' | 'content'>, edit: Tas
 
 /** Ob der Block schon die Phase bzw. Fälligkeit der Änderung hat (Rust: `TaskEdit::is_applied`). */
 export function taskEditApplied(b: Pick<BlockJson, 'props' | 'content'>, edit: TaskEdit): boolean {
+  if (edit.kind === 'link') return Object.entries(linkChange(edit.link)).every(([key, value]) => (b.props?.[key] ?? '') === value);
   if (edit.kind === 'status') return taskStatus(b.props?.checked === true, statusChipOf(b.content)) === edit.status;
   const due = dueOf(b.content);
   return edit.due ? due?.at === edit.due.at && due.allDay === edit.due.allDay : due === null;
 }
+
+/** Die spätere Änderung mit dem, was sie selbst nicht nennt, aus der früheren gleicher Art (Rust: `TaskEdit::include`). */
+export const withEarlier = (edit: TaskEdit, before: TaskEdit): TaskEdit =>
+  edit.kind === 'link' && before.kind === 'link' ? { kind: 'link', link: { ...before.link, ...edit.link } } : edit;
 
 /** Inhalt je Block-ID (ohne Kinder), für Vergleiche zwischen zwei Ständen. */
 function contentById(blocks: BlockJson[], out = new Map<string, string>()): Map<string, string> {
@@ -328,6 +368,8 @@ export function blockTypeLabel(b: Pick<BlockJson, 'type' | 'props'>): string {
     case 'textFile':
     case 'file':
       return t('Datei');
+    case BOOKMARK_TYPE:
+      return t('Link');
     case 'canvasCard':
       return t('Karte');
     case 'canvasEdge':
@@ -340,14 +382,18 @@ export function blockTypeLabel(b: Pick<BlockJson, 'type' | 'props'>): string {
 /**
  * Lesbarer Text eines einzelnen Blocks (ohne Kinder): Text, `#tag`, `@Dokument`, `📅 Datum`, `[Phase]`.
  * `label` liefert den Namen eines verlinkten Dokuments, `due` formatiert eine Fälligkeit, `person` liefert
- * den Namen einer erwähnten Person (fehlt es, fehlt auch die Erwähnung).
+ * den Namen einer erwähnten Person (fehlt es, fehlt auch die Erwähnung). Ein gespeicherter Link: „Titel – Beschreibung – Adresse #tag“.
  */
 export function blockText(
-  b: Pick<BlockJson, 'content'>,
+  b: Pick<BlockJson, 'content'> & Partial<Pick<BlockJson, 'type' | 'props'>>,
   label: (documentId: string) => string,
   due: (at: number, allDay: boolean) => string,
   person?: (personId: string) => string,
 ): string {
+  if (b.type === BOOKMARK_TYPE) {
+    const { url, title, description, tags } = linkProps(b.props);
+    return [[title, description, url].filter(Boolean).join(' – '), ...tags.map((x) => `#${x}`)].join(' ');
+  }
   const parts: string[] = [];
   const walk = (v: unknown, sep: string): void => {
     if (Array.isArray(v)) {

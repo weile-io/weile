@@ -20,6 +20,7 @@ mod env;
 mod export_dir;
 mod language;
 mod library;
+mod links;
 #[cfg(desktop)]
 mod mail;
 #[cfg(desktop)]
@@ -515,7 +516,7 @@ struct TaskEdited {
     edit: weile_core::blocks::TaskEdit,
 }
 
-/// Phase oder Fälligkeit aus Aufgabenliste oder Board. Ist das Dokument in einem Editor offen,
+/// Phase oder Fälligkeit aus Aufgabenliste oder Board, Titel und Beschreibung aus der Ansicht „Links“. Ist das Dokument in einem Editor offen,
 /// steht die Änderung dort aus (`open_docs`), bis sein Stand sie enthält – sonst würde seine
 /// nächste Speicherung sie zurückdrehen.
 fn edit_task<R: tauri::Runtime>(
@@ -544,6 +545,9 @@ fn edit_task<R: tauri::Runtime>(
             }
             weile_core::blocks::TaskEdit::Status { status } => {
                 s.set_task_status(&document_id, &block_id, *status, now())
+            }
+            weile_core::blocks::TaskEdit::Link { .. } => {
+                s.edit_task(&document_id, &block_id, &edit, now())
             }
         }?;
         if let Some(pending) = pending {
@@ -579,6 +583,58 @@ fn set_task_due(
 ) -> WriteResult<SaveResult> {
     let edit = weile_core::blocks::TaskEdit::Due { due };
     edit_task(&app, &db, &open, document_id, block_id, edit)
+}
+
+#[tauri::command(async)]
+fn list_links(db: Db) -> CmdResult<Vec<SavedLink>> {
+    with(&db, |s| s.list_links())
+}
+
+/// Das Thema für neue Links; `title`: sein Name, falls es noch keins gibt.
+#[tauri::command(async)]
+fn link_collection<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: WriteDb,
+    tz: String,
+    title: String,
+) -> WriteResult<DocumentMeta> {
+    let topic = write(&db, |s| s.link_collection(now(), &tz, &title))?;
+    tell_others(&window, &topic.id);
+    Ok(topic)
+}
+
+#[tauri::command(async)]
+fn edit_link(
+    app: tauri::AppHandle,
+    db: WriteDb,
+    open: State<open_docs::OpenDocs>,
+    document_id: String,
+    block_id: String,
+    link: weile_core::blocks::LinkEdit,
+) -> WriteResult<SaveResult> {
+    let edit = weile_core::blocks::TaskEdit::Link { link };
+    edit_task(&app, &db, &open, document_id, block_id, edit)
+}
+
+/// Nur, wenn das Dokument nirgends offen ist: Der Editor brächte den Link mit seiner nächsten Speicherung zurück. Er meldet
+/// sich an, bevor er lädt, und laden kann er erst nach dieser Sperre (wie bei Agenten, ARCHITECTURE.md 6.9).
+#[tauri::command(async)]
+fn delete_link<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    db: WriteDb,
+    open: State<open_docs::OpenDocs>,
+    document_id: String,
+    block_id: String,
+) -> WriteResult<SaveResult> {
+    write_shared(&window, &db, &document_id, |s| {
+        if open.is_open(&document_id) {
+            return Err(weile_core::Error::Invalid(tr!(
+                "Die Notiz ist gerade geöffnet. Bitte den Link dort löschen",
+                "The note is open right now. Please delete the link there"
+            )));
+        }
+        s.delete_link(&document_id, &block_id, now())
+    })
 }
 
 /// Höchstens so viele erledigte Aufgaben liefert `list_tasks`.
@@ -2274,6 +2330,13 @@ pub fn run() {
             open_attachment,
             sync::attachment_state,
             open_project_link,
+            #[cfg(desktop)]
+            links::open_link,
+            links::fetch_page,
+            list_links,
+            link_collection,
+            edit_link,
+            delete_link,
             library_status,
             move_library,
             open_library,

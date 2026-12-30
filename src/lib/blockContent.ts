@@ -20,6 +20,7 @@ export const BLOCK_CONTENT: Readonly<Record<string, ContentKind>> = {
   file: 'none',
   pdf: 'none',
   textFile: 'none',
+  bookmark: 'none',
   // Nur in einem Canvas (`lib/canvas`); der Editor kennt sie nicht.
   canvasCard: 'inline',
   canvasEdge: 'none',

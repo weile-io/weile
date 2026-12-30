@@ -18,6 +18,7 @@ import { ReturnFocus, SyncPairing } from './components/SyncPairing';
 import { docLinkStore, documentLabel, personStore, watchLabels } from './editor/docLinkStore';
 import { useKept } from './lib/afterReload';
 import { useAttachmentHost } from './lib/attachmentState';
+import { useLinkHost } from './lib/webLinks';
 import { useSync } from './lib/sync';
 import { isTyping, keyLabel } from './lib/keys';
 import { useLibraryReplaced } from './lib/libraryReplaced';
@@ -38,6 +39,7 @@ import { BackupSettings, RESTORED } from './components/BackupSettings';
 import { SettingsView, type SettingsJump } from './views/SettingsView';
 import { SyncView } from './views/SyncView';
 import { AboutView } from './views/AboutView';
+import { LinksView } from './views/LinksView';
 import { TopicsView } from './views/TopicsView';
 import { GraphView } from './views/GraphView';
 
@@ -45,6 +47,7 @@ type Route =
   | { view: 'timeline'; at?: number }
   | { view: 'tasks' }
   | { view: 'topics'; focusNew?: boolean }
+  | { view: 'links'; focusNew?: boolean }
   | { view: 'graph'; focus?: string }
   | { view: 'trash' }
   | { view: 'backups' }
@@ -95,6 +98,7 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
   const theme = useColorScheme();
   useLang(); // Sprachwechsel (Einstellungen): alles neu rendern
   useAttachmentHost(api);
+  useLinkHost(api);
   // Den Menüpunkt gibt es auch im Browser (mit Hinweis), aber nicht, wo die App Sync ausschließt.
   const { status: sync, load: loadSync } = useSync(api);
   const syncAvailable = sync === null || sync?.available === true;
@@ -700,6 +704,8 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
     { id: 'tasks', label: t('Aufgaben anzeigen'), run: () => go({ view: 'tasks' }) },
     { id: 'topics', label: t('Themen öffnen'), run: () => go({ view: 'topics' }) },
     { id: 'new-topic', label: t('Neues Thema'), run: () => go({ view: 'topics', focusNew: true }) },
+    { id: 'links', label: t('Links öffnen'), run: () => go({ view: 'links' }) },
+    { id: 'new-link', label: t('Neuer Link'), run: () => go({ view: 'links', focusNew: true }) },
     { id: 'people', label: t('Personen öffnen'), run: () => go({ view: 'people' }) },
     { id: 'new-person', label: t('Neue Person'), run: () => go({ view: 'people', focusNew: true }) },
     { id: 'graph', label: t('Graph öffnen'), run: () => go({ view: 'graph' }) },
@@ -851,6 +857,14 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           <button
             type="button"
             className="wl-nav__item"
+            aria-current={route.view === 'links' ? 'page' : undefined}
+            onClick={() => go({ view: 'links' })}
+          >
+            {t('Links')}
+          </button>
+          <button
+            type="button"
+            className="wl-nav__item"
             aria-current={route.view === 'tasks' ? 'page' : undefined}
             onClick={() => go({ view: 'tasks' })}
           >
@@ -987,6 +1001,8 @@ export function App({ api, now = Date.now, reload: reloadApp = reloadPage }: Pro
           onOpen={(id, fresh) => (fresh ? go({ view: 'doc', id, fresh }) : openDoc(id))}
           onError={onError}
         />
+      ) : route.view === 'links' ? (
+        <LinksView key={`links-${pos}-${reload}`} api={api} focusNew={route.focusNew} onOpen={openDoc} onError={onError} />
       ) : route.view === 'graph' ? (
         <GraphView
           key={`graph-${pos}-${reload}`}

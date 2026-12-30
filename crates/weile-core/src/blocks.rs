@@ -72,6 +72,7 @@ pub const BLOCK_CONTENT: &[(&str, ContentKind)] = &[
     ("file", ContentKind::None),
     ("pdf", ContentKind::None),
     ("textFile", ContentKind::None),
+    (BOOKMARK_TYPE, ContentKind::None),
     ("canvasCard", ContentKind::Inline),
     ("canvasEdge", ContentKind::None),
 ];
@@ -400,6 +401,37 @@ fn walk(
 /// Block-Typ von BlockNote für Checklisten-Einträge; jeder davon ist eine Aufgabe.
 pub const TASK_TYPE: &str = "checkListItem";
 
+/// Gespeicherter Link (`props`: `url`, `title`, `description`, `tags` mit Kommas); die Ansicht „Links“ sammelt sie.
+pub const BOOKMARK_TYPE: &str = "bookmark";
+
+/// Tags eines gespeicherten Links. Eigenschaften eines Blocks sind im Editor einfache Werte, daher ein Text mit Kommas.
+pub fn bookmark_tags(props: &Value) -> Vec<String> {
+    let raw = props.get("tags").and_then(Value::as_str).unwrap_or("");
+    let mut out: Vec<String> = Vec::new();
+    for tag in raw.split(',').map(normalize_tag) {
+        if !tag.is_empty() && !out.contains(&tag) {
+            out.push(tag);
+        }
+    }
+    out
+}
+
+/// Titel, Beschreibung, Adresse (ohne `https://`) und Tags eines gespeicherten Links, für Suche und Textanfang.
+pub fn bookmark_text(props: &Value) -> Vec<String> {
+    let of = |key: &str| {
+        let v = props.get(key).and_then(Value::as_str);
+        v.unwrap_or("").trim().to_string()
+    };
+    let url = of("url");
+    let bare = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
+    let all = [of("title"), of("description"), bare.to_string()];
+    let tags = bookmark_tags(props).into_iter().map(|t| format!("#{t}"));
+    all.into_iter()
+        .filter(|t| !t.is_empty())
+        .chain(tags)
+        .collect()
+}
+
 /// Ob ein Checklisten-Block abgehakt ist (`props.checked`).
 pub fn is_checked(props: &Value) -> bool {
     props
@@ -462,7 +494,8 @@ fn replace_inline(content: Option<Value>, kind: &str, element: Option<Value>) ->
     Value::Array(items)
 }
 
-/// Eine Änderung an einer Aufgabe außerhalb ihres Editors (Aufgabenliste, Board, Archivieren).
+/// Eine Änderung an einer Aufgabe oder einem gespeicherten Link außerhalb des Editors (Aufgabenliste, Board, Archivieren,
+/// Ansicht „Links“).
 /// Als Änderung statt als fertiger Block, damit sie sich auf einen anderen Stand des Blocks
 /// anwenden lässt, ohne dessen Text zu überschreiben (`src-tauri/src/open_docs.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -473,9 +506,52 @@ pub enum TaskEdit {
     Status { status: TaskStatus },
     /// Fälligkeit setzen oder (`None`) entfernen.
     Due { due: Option<DueInput> },
+    /// Angaben eines gespeicherten Links.
+    Link { link: LinkEdit },
+}
+
+/// Neue Angaben für einen gespeicherten Link; was fehlt, bleibt, wie es ist.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", default)]
+pub struct LinkEdit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub tags: Option<Vec<String>>,
+}
+
+impl LinkEdit {
+    /// Die genannten Eigenschaften, wie sie im Block stehen.
+    fn props(&self) -> impl Iterator<Item = (&'static str, String)> {
+        let tags = self.tags.as_ref().map(|tags| {
+            let joined = Value::String(tags.join(","));
+            bookmark_tags(&serde_json::json!({ "tags": joined })).join(",")
+        });
+        [
+            ("title", self.title.clone()),
+            ("description", self.description.clone()),
+            ("tags", tags),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|v| (key, v)))
+    }
 }
 
 impl TaskEdit {
+    /// Die Block-Art, zu der die Änderung passt.
+    pub fn block_type(&self) -> &'static str {
+        match self {
+            Self::Status { .. } | Self::Due { .. } => TASK_TYPE,
+            Self::Link { .. } => BOOKMARK_TYPE,
+        }
+    }
+
     pub fn apply(&self, block: &mut Block) {
         match self {
             Self::Status { status } => {
@@ -497,6 +573,14 @@ impl TaskEdit {
                 });
                 block.content = Some(replace_due(block.content.take(), element));
             }
+            Self::Link { link } => {
+                if !block.props.is_object() {
+                    block.props = serde_json::json!({});
+                }
+                for (key, value) in link.props() {
+                    block.props[key] = value.into();
+                }
+            }
         }
     }
 
@@ -514,12 +598,27 @@ impl TaskEdit {
                         all_day: d.all_day,
                     })
             }
+            Self::Link { link } => link.props().all(|(key, value)| {
+                block.props.get(key).and_then(Value::as_str).unwrap_or("") == value
+            }),
         }
     }
 
     /// Ob zwei Änderungen dasselbe Merkmal betreffen (die spätere ersetzt dann die frühere).
     pub fn same_field(&self, other: &Self) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+
+    /// Übernimmt aus der Änderung, die diese ersetzt, was sie selbst nicht nennt (erst der Titel, dann die Tags).
+    pub fn include(&mut self, earlier: &Self) {
+        if let (Self::Link { link }, Self::Link { link: before }) = (self, earlier) {
+            let keep = |mine: &mut Option<String>, old: &Option<String>| {
+                *mine = mine.take().or_else(|| old.clone());
+            };
+            keep(&mut link.title, &before.title);
+            keep(&mut link.description, &before.description);
+            link.tags = link.tags.take().or_else(|| before.tags.clone());
+        }
     }
 }
 

@@ -66,6 +66,8 @@ fn generate() -> String {
     c.visit::<ExportFile>();
     c.visit::<Task>();
     c.visit::<blocks::TaskEdit>();
+    c.visit::<SavedLink>();
+    c.visit::<crate::links::FetchedPage>();
     c.visit::<graph::Graph>();
     c.visit::<Person>();
     c.visit::<crate::LoadedPerson>();
