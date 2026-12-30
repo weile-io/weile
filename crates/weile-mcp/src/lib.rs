@@ -20,6 +20,7 @@ pub mod files;
 pub mod http;
 pub mod markdown;
 pub mod people;
+pub(crate) mod redact;
 pub mod server;
 pub mod tasks;
 pub mod time;

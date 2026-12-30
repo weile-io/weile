@@ -137,7 +137,7 @@ pub fn incoming(raw: &[u8]) -> Option<Incoming> {
         }
         let name = part
             .attachment_name()
-            .map(|n| n.trim().replace(['/', '\\'], "_"))
+            .map(clean_file_name)
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| fallback_name(i + 1, &mime));
         files.push(Part { name, mime, bytes });
@@ -148,6 +148,23 @@ pub fn incoming(raw: &[u8]) -> Option<Incoming> {
         text,
         files,
     })
+}
+
+/// Dateiname eines Anhangs: ohne Pfadanteile und ohne unsichtbare Zeichen, die die Anzeige
+/// umordnen (Rechts-nach-links, Breite null) und so eine harmlose Endung vortäuschen könnten
+/// (z. B. „Rechnung\u{202e}fdp.exe“). `is_control` deckt nur die Steuerzeichen (Cc) ab, die
+/// Bidi- und Formatzeichen (Cf) nicht.
+pub(crate) fn clean_file_name(name: &str) -> String {
+    name.chars()
+        .map(|c| if c == '/' || c == '\\' { '_' } else { c })
+        .filter(|c| {
+            !(c.is_control()
+                || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2069}' | '\u{FEFF}'))
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// Name für Anhänge ohne Namen, mit passender Endung.

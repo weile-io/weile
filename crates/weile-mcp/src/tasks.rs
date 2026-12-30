@@ -101,13 +101,13 @@ fn due_text(t: &Task, now: i64) -> String {
     )
 }
 
-pub(crate) fn task_line(t: &Task, now: i64) -> String {
+pub(crate) fn task_line(store: &Store, t: &Task, now: i64) -> String {
     let check = if t.checked { "x" } else { " " };
-    let text = if t.text.trim().is_empty() {
-        "(empty)"
-    } else {
-        t.text.trim()
-    };
+    // Privat-sicher aus dem aktuellen Stand neu bilden: Der gespeicherte Text könnte den Titel
+    // eines verlinkten privaten Dokuments enthalten.
+    let safe = crate::redact::task_text(store, &t.document_id, &t.block_id);
+    let safe = safe.trim();
+    let text = if safe.is_empty() { "(empty)" } else { safe };
     format!(
         "- [{check}] {text} · {}{} · in **{}** ({}) · id: `{}` · task: `{}`",
         phase_name(t.status),
@@ -160,7 +160,7 @@ pub fn list_tasks(store: &Store, a: TasksArgs, tz: &TimeZone, now: i64) -> ToolR
     let mut out: Vec<String> = tasks
         .iter()
         .take(limit)
-        .map(|t| task_line(t, now))
+        .map(|t| task_line(store, t, now))
         .collect();
     if total > limit {
         out.push(format!(
