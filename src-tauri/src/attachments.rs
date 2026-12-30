@@ -206,11 +206,18 @@ pub fn content_security_policy(mime: &str) -> Option<&'static str> {
 pub fn safe_file_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
-        .map(|c| {
+        .filter_map(|c| {
+            // Steuerzeichen und Pfad-/Problemzeichen zu `_`; Bidi- und unsichtbare Formatzeichen
+            // (Cf, von `is_control` nicht erfasst) ganz weg, damit kein Name eine harmlose Endung
+            // vortäuscht (z. B. „Rechnung\u{202e}fdp.exe“).
             if c.is_control() || "/\\:*?\"<>|".contains(c) {
-                '_'
+                Some('_')
+            } else if matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+            {
+                None
             } else {
-                c
+                Some(c)
             }
         })
         .collect();
@@ -342,6 +349,8 @@ mod tests {
         );
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(safe_file_name("../../etc/passwd"), "_.._etc_passwd");
+        // Rechts-nach-links-Zeichen fällt weg, die Endung bleibt sichtbar.
+        assert_eq!(safe_file_name("Rechnung\u{202e}fdp.exe"), "Rechnungfdp.exe");
         assert_eq!(safe_file_name("  "), "Datei");
         assert_eq!(safe_file_name("a:b?.txt"), "a_b_.txt");
     }
